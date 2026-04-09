@@ -1,0 +1,410 @@
+```react
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInWithPopup, 
+  GoogleAuthProvider, 
+  createUserWithEmailAndPassword, 
+  signInWithEmailAndPassword, 
+  onAuthStateChanged,
+  signOut
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  doc, 
+  onSnapshot, 
+  setDoc, 
+  updateDoc 
+} from 'firebase/firestore';
+import { 
+  Droplets, ThermometerSun, CloudRain, Power, 
+  Activity, ShieldAlert, RefreshCcw, Sprout, 
+  Wifi, LogOut, Mail, Lock, UserPlus, LogIn 
+} from 'lucide-react';
+
+// --- Firebase Initialization ---
+// Uses Canvas environment variables or standard config
+const firebaseConfig = typeof __firebase_config !== 'undefined' 
+  ? JSON.parse(__firebase_config) 
+  : { /* Add fallback config here if running outside this environment */ };
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const googleProvider = new GoogleAuthProvider();
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'agri-smart-iot';
+
+// Default Hardware State Template
+const defaultSystemState = {
+  system: {
+    isMainPowerOn: false,
+    activeMode: 'red',
+    lastSync: new Date().toLocaleTimeString()
+  },
+  sensors: {
+    moisture: 0,
+    temperature: 0,
+    humidity: 0,
+    tankLevel: 0
+  },
+  zones: [
+    { id: 1, name: 'Farmland Alpha', active: false, moisture: 0 },
+    { id: 2, name: 'Garden Beta', active: false, moisture: 0 },
+    { id: 3, name: 'Orchard Gamma', active: false, moisture: 0 },
+  ]
+};
+
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [authMode, setAuthMode] = useState('login'); // 'login' or 'register'
+  const [authForm, setAuthForm] = useState({ email: '', password: '' });
+  const [authError, setAuthError] = useState('');
+  
+  const [iotState, setIotState] = useState(defaultSystemState);
+  const [isConnected, setIsConnected] = useState(false);
+
+  // --- Authentication Listeners ---
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      if (!currentUser) setIotState(defaultSystemState);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // --- Real-time Hardware Synchronization (Firestore) ---
+  useEffect(() => {
+    if (!user) return;
+
+    // Strict Path: /artifacts/{appId}/users/{userId}/{collectionName}
+    const hardwareDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'hardware_state', 'farm_1');
+
+    const unsubscribe = onSnapshot(hardwareDocRef, 
+      (docSnap) => {
+        if (docSnap.exists()) {
+          setIotState(docSnap.data());
+          setIsConnected(true);
+        } else {
+          // Initialize database document for new users
+          setDoc(hardwareDocRef, defaultSystemState);
+        }
+      },
+      (error) => {
+        console.error("Database connection error:", error);
+        setIsConnected(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [user]);
+
+  // --- Command Functions (Writing to Database) ---
+  const updateHardware = async (updates) => {
+    if (!user) return;
+    const hardwareDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'hardware_state', 'farm_1');
+    try {
+      await updateDoc(hardwareDocRef, updates);
+    } catch (error) {
+      console.error("Failed to push command to hardware:", error);
+    }
+  };
+
+  const handleModeChange = (mode) => {
+    const isPowerOn = mode === 'interpret' ? true : (mode === 'red' ? false : iotState.system.isMainPowerOn);
+    
+    let updatedZones = [...iotState.zones];
+    if (mode === 'red' || !isPowerOn) {
+      updatedZones = updatedZones.map(z => ({ ...z, active: false }));
+    }
+
+    updateHardware({
+      'system.activeMode': mode,
+      'system.isMainPowerOn': isPowerOn,
+      'system.lastSync': new Date().toLocaleTimeString(),
+      'zones': updatedZones
+    });
+  };
+
+  const toggleZone = (id) => {
+    if (!iotState.system.isMainPowerOn) return;
+    const updatedZones = iotState.zones.map(z => 
+      z.id === id ? { ...z, active: !z.active } : z
+    );
+    updateHardware({ 'zones': updatedZones });
+  };
+
+  const toggleMainPower = () => {
+    const newState = !iotState.system.isMainPowerOn;
+    const newMode = !newState ? 'red' : 'scout';
+    const updatedZones = !newState ? iotState.zones.map(z => ({ ...z, active: false })) : iotState.zones;
+    
+    updateHardware({
+      'system.isMainPowerOn': newState,
+      'system.activeMode': newMode,
+      'zones': updatedZones
+    });
+  };
+
+  // --- Auth Handlers ---
+  const handleEmailAuth = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    try {
+      if (authMode === 'login') {
+        await signInWithEmailAndPassword(auth, authForm.email, authForm.password);
+      } else {
+        await createUserWithEmailAndPassword(auth, authForm.email, authForm.password);
+      }
+    } catch (err) {
+      setAuthError(err.message.replace('Firebase: ', ''));
+    }
+  };
+
+  const handleGoogleAuth = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setAuthError(err.message.replace('Firebase: ', ''));
+    }
+  };
+
+  // --- UI Render: Authentication Screen ---
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 font-sans text-slate-800">
+        <div className="bg-white p-8 rounded-2xl shadow-sm border border-slate-100 w-full max-w-md">
+          <div className="flex flex-col items-center mb-8">
+            <div className="p-4 bg-emerald-50 text-emerald-600 rounded-full mb-4">
+              <Sprout className="w-10 h-10" />
+            </div>
+            <h1 className="text-2xl font-bold text-slate-800">AgriSmart IoT</h1>
+            <p className="text-slate-500 text-sm mt-1">Operator Authentication Required</p>
+          </div>
+
+          <form onSubmit={handleEmailAuth} className="space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Email</label>
+              <div className="relative">
+                <Mail className="w-5 h-5 text-slate-400 absolute left-3 top-2.5" />
+                <input 
+                  type="email" 
+                  required
+                  className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none"
+                  value={authForm.email}
+                  onChange={e => setAuthForm({...authForm, email: e.target.value})}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Password</label>
+              <div className="relative">
+                <Lock className="w-5 h-5 text-slate-400 absolute left-3 top-2.5" />
+                <input 
+                  type="password" 
+                  required
+                  className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none"
+                  value={authForm.password}
+                  onChange={e => setAuthForm({...authForm, password: e.target.value})}
+                />
+              </div>
+            </div>
+            
+            {authError && <p className="text-red-500 text-sm">{authError}</p>}
+
+            <button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-medium py-2.5 rounded-lg transition-colors flex justify-center items-center gap-2">
+              {authMode === 'login' ? <LogIn className="w-5 h-5"/> : <UserPlus className="w-5 h-5"/>}
+              {authMode === 'login' ? 'Sign In' : 'Create Account'}
+            </button>
+          </form>
+
+          <div className="mt-6 flex items-center justify-between">
+            <span className="border-b border-slate-200 w-1/5"></span>
+            <span className="text-xs text-slate-400 uppercase">Or continue with</span>
+            <span className="border-b border-slate-200 w-1/5"></span>
+          </div>
+
+          <button 
+            onClick={handleGoogleAuth}
+            className="mt-6 w-full flex items-center justify-center gap-3 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 font-medium py-2.5 rounded-lg transition-colors"
+          >
+            <svg className="w-5 h-5" viewBox="0 0 24 24">
+              <path fill="currentColor" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+            </svg>
+            Google Sign In
+          </button>
+
+          <p className="mt-8 text-center text-sm text-slate-500">
+            {authMode === 'login' ? "Don't have an account? " : "Already have an account? "}
+            <button 
+              onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
+              className="text-emerald-600 font-semibold hover:underline"
+            >
+              {authMode === 'login' ? 'Sign up' : 'Sign in'}
+            </button>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // --- UI Render: Dashboard ---
+  const { system, sensors, zones } = iotState;
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-800 p-4 md:p-8 font-sans">
+      <div className="max-w-4xl mx-auto space-y-6">
+        
+        {/* Header section */}
+        <header className="flex flex-col md:flex-row justify-between items-start md:items-center bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+          <div>
+            <h1 className="text-2xl font-bold flex items-center gap-2 text-emerald-700">
+              <Sprout className="w-8 h-8" />
+              AgriSmart IoT
+            </h1>
+            <p className="text-slate-500 mt-1 flex items-center gap-2">
+              Operator: 97 | 
+              <span className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full ${isConnected ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                <Wifi className="w-3 h-3" /> {isConnected ? 'Hardware Linked' : 'Connecting...'}
+              </span>
+            </p>
+            {/* Hardware ID provided to the user for physical setup */}
+            <p className="text-xs text-slate-400 mt-2 font-mono bg-slate-100 inline-block px-2 py-1 rounded">
+              Hardware Bind UID: {user.uid}
+            </p>
+          </div>
+          <div className="mt-4 md:mt-0 flex items-center gap-4">
+            <button onClick={() => signOut(auth)} className="text-slate-400 hover:text-red-500 transition-colors">
+              <LogOut className="w-5 h-5" />
+            </button>
+            <button 
+              onClick={toggleMainPower}
+              className={`p-3 rounded-full transition-all shadow-md ${
+                system.isMainPowerOn ? 'bg-emerald-500 text-white shadow-emerald-200' : 'bg-slate-200 text-slate-500'
+              }`}
+            >
+              <Power className="w-6 h-6" />
+            </button>
+          </div>
+        </header>
+
+        {/* Operational Modes */}
+        <section className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+          <h2 className="text-lg font-semibold mb-4 text-slate-700">Operational Modes</h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <button 
+              onClick={() => handleModeChange('interpret')}
+              className={`flex flex-col items-center justify-center p-4 rounded-xl border-2 transition-all ${
+                system.activeMode === 'interpret' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-100 hover:border-blue-200 text-slate-600'
+              }`}
+            >
+              <Activity className="w-8 h-8 mb-2" />
+              <span className="font-semibold">Interpret</span>
+              <span className="text-xs mt-1 opacity-80">Auto-analyze & irrigate</span>
+            </button>
+
+            <button 
+              onClick={() => handleModeChange('scout')}
+              className={`flex flex-col items-center justify-center p-4 rounded-xl border-2 transition-all ${
+                system.activeMode === 'scout' ? 'border-amber-500 bg-amber-50 text-amber-700' : 'border-slate-100 hover:border-amber-200 text-slate-600'
+              }`}
+            >
+              <RefreshCcw className="w-8 h-8 mb-2" />
+              <span className="font-semibold">Scout</span>
+              <span className="text-xs mt-1 opacity-80">Active sensor monitoring</span>
+            </button>
+
+            <button 
+              onClick={() => handleModeChange('red')}
+              className={`flex flex-col items-center justify-center p-4 rounded-xl border-2 transition-all ${
+                system.activeMode === 'red' ? 'border-red-500 bg-red-50 text-red-700' : 'border-slate-100 hover:border-red-200 text-slate-600'
+              }`}
+            >
+              <ShieldAlert className="w-8 h-8 mb-2" />
+              <span className="font-semibold">Red</span>
+              <span className="text-xs mt-1 opacity-80">Emergency system halt</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Telemetry/Sensors from Real Hardware */}
+        <section className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col items-center">
+            <Droplets className="w-8 h-8 text-blue-500 mb-2" />
+            <span className="text-3xl font-bold text-slate-800">{Number(sensors.moisture).toFixed(1)}%</span>
+            <span className="text-sm text-slate-500 mt-1">Avg Moisture</span>
+          </div>
+          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col items-center">
+            <ThermometerSun className="w-8 h-8 text-amber-500 mb-2" />
+            <span className="text-3xl font-bold text-slate-800">{Number(sensors.temperature).toFixed(1)}°C</span>
+            <span className="text-sm text-slate-500 mt-1">Temperature</span>
+          </div>
+          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col items-center">
+            <CloudRain className="w-8 h-8 text-cyan-500 mb-2" />
+            <span className="text-3xl font-bold text-slate-800">{Number(sensors.humidity).toFixed(1)}%</span>
+            <span className="text-sm text-slate-500 mt-1">Humidity</span>
+          </div>
+          <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col items-center">
+            <div className="relative w-8 h-8 mb-2 flex justify-center items-end bg-slate-100 rounded-b-md overflow-hidden">
+              <div 
+                className="w-full bg-blue-500 transition-all duration-1000" 
+                style={{ height: `${sensors.tankLevel}%` }}
+              ></div>
+            </div>
+            <span className="text-3xl font-bold text-slate-800">{Number(sensors.tankLevel).toFixed(0)}%</span>
+            <span className="text-sm text-slate-500 mt-1">Tank Level</span>
+          </div>
+        </section>
+
+        {/* Zone Controls */}
+        <section className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+          <div className="flex justify-between items-center mb-6">
+            <h2 className="text-lg font-semibold text-slate-700">Irrigation Zones (Sprinklers)</h2>
+            {!system.isMainPowerOn && (
+              <span className="text-sm text-red-500 font-medium">System Offline</span>
+            )}
+          </div>
+          
+          <div className="space-y-4">
+            {zones.map(zone => (
+              <div key={zone.id} className="flex items-center justify-between p-4 rounded-xl border border-slate-100 bg-slate-50">
+                <div className="flex items-center gap-4">
+                  <div className={`p-3 rounded-full ${zone.active ? 'bg-blue-100 text-blue-600' : 'bg-slate-200 text-slate-400'}`}>
+                    <Droplets className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-slate-800">{zone.name}</h3>
+                    <p className="text-sm text-slate-500">Local Moisture: {zone.moisture}%</p>
+                  </div>
+                </div>
+                
+                <button
+                  onClick={() => toggleZone(zone.id)}
+                  disabled={!system.isMainPowerOn}
+                  className={`relative inline-flex h-8 w-14 items-center rounded-full transition-colors focus:outline-none ${
+                    zone.active ? 'bg-emerald-500' : 'bg-slate-300'
+                  } ${!system.isMainPowerOn ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                >
+                  <span
+                    className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform ${
+                      zone.active ? 'translate-x-7' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+
+      </div>
+    </div>
+  );
+};
+
+export default App;
+
+
+```
